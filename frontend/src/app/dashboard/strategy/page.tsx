@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
+import { fetchLatestResults, getApiBaseUrl } from "@/lib/api";
 
 interface Message {
   id: string;
@@ -86,8 +87,22 @@ export default function StrategyAdvisorPage() {
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [showStarters, setShowStarters] = useState(true);
+  const [activeDatasetName, setActiveDatasetName] = useState<string | null>(null);
+  const [activeRowCount, setActiveRowCount] = useState<number | null>(null);
+  const [activeModel, setActiveModel] = useState<string>("Groq LLM");
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    fetchLatestResults()
+      .then((res) => {
+        if (res.has_data) {
+          setActiveDatasetName(res.dataset_name || "Uploaded Dataset");
+          setActiveRowCount(res.eda_stats?.row_count ?? null);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -114,7 +129,7 @@ export default function StrategyAdvisorPage() {
       .map((m) => ({ role: m.role, content: m.content }));
 
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/chat`, {
+      const res = await fetch(`${getApiBaseUrl()}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -126,6 +141,7 @@ export default function StrategyAdvisorPage() {
       let replyContent = "";
       if (res.ok) {
         const data = await res.json();
+        if (data.model) setActiveModel(data.model);
         replyContent = data.content || data.message || "I couldn't generate a response. Please try again.";
       } else {
         replyContent =
@@ -184,7 +200,7 @@ export default function StrategyAdvisorPage() {
               <div className="font-display text-sm font-bold text-on-surface">Strategy Advisor</div>
               <div className="flex items-center gap-1.5 mt-0.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                <span className="text-[11px] font-mono text-emerald-400">Groq Llama 3.3 70B</span>
+                <span className="text-[11px] font-mono text-emerald-400">{activeModel}</span>
               </div>
             </div>
           </div>
@@ -198,10 +214,10 @@ export default function StrategyAdvisorPage() {
           <div className="text-[10px] uppercase tracking-wider font-semibold text-on-surface-variant mb-2">Live Data Context</div>
           <div className="space-y-1.5 font-mono text-[11px]">
             {[
-              { label: "Pipeline Status", value: "Synced", color: "text-emerald-400" },
-              { label: "Data Source", value: "cleaned_data.csv", color: "text-on-surface-variant" },
-              { label: "Model", value: "Llama 3.3 70B", color: "text-primary" },
-              { label: "Context Window", value: "8,192 tokens", color: "text-on-surface-variant" },
+              { label: "Pipeline Status", value: activeDatasetName ? "Synced" : "No Dataset", color: activeDatasetName ? "text-emerald-400" : "text-amber-400" },
+              { label: "Data Source", value: activeDatasetName || "None uploaded", color: "text-on-surface-variant" },
+              { label: "Records", value: activeRowCount !== null ? activeRowCount.toLocaleString() : "—", color: "text-on-surface-variant" },
+              { label: "Model", value: activeModel, color: "text-primary" },
             ].map((item) => (
               <div key={item.label} className="flex justify-between">
                 <span className="text-outline-variant">{item.label}</span>
@@ -256,7 +272,7 @@ export default function StrategyAdvisorPage() {
             <div>
               <h2 className="font-display text-sm font-bold text-on-surface">Business Strategy Advisor</h2>
               <p className="text-[11px] text-on-surface-variant font-mono">
-                Powered by Groq Llama 3.3 70B · Live data context enabled
+                Powered by {activeModel} · Live data context enabled
               </p>
             </div>
           </div>
@@ -303,7 +319,7 @@ export default function StrategyAdvisorPage() {
                   </span>
                   {msg.role === "assistant" && (
                     <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
-                      Llama 3.3
+                      {activeModel}
                     </span>
                   )}
                   <span className="text-[10px] text-outline-variant font-mono">
@@ -396,7 +412,7 @@ export default function StrategyAdvisorPage() {
             </div>
 
             <p className="text-center text-[10px] text-outline-variant mt-2 font-mono">
-              Strategy Advisor · Groq Llama 3.3 70B · Live analytics context · Press Enter to send
+              Strategy Advisor · {activeModel} · Live analytics context · Press Enter to send
             </p>
           </div>
         </div>

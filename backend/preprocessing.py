@@ -3,6 +3,9 @@ import pandas as pd
 from typing import Dict, Any
 from backend.state import GraphState
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
 def preprocessing_node(state: GraphState) -> Dict[str, Any]:
     """
     Data Preprocessing Agent (⚙️): Normalizes business features, encodes
@@ -14,9 +17,13 @@ def preprocessing_node(state: GraphState) -> Dict[str, Any]:
         print("Error: No cleaned dataset path in state.")
         return {"error": "Preprocessing failed: No dataset to preprocess."}
         
-    print(f"Loading cleaned dataset for preprocessing: {cleaned_path}")
+    resolved_path = cleaned_path if os.path.isabs(cleaned_path) else os.path.join(ROOT, cleaned_path)
+    if not os.path.exists(resolved_path):
+        resolved_path = cleaned_path
+
+    print(f"Loading cleaned dataset for preprocessing: {resolved_path}")
     try:
-        df = pd.read_csv(cleaned_path)
+        df = pd.read_csv(resolved_path)
         
         numerical_cols = state.get("numerical_columns", [])
         categorical_cols = state.get("categorical_columns", [])
@@ -56,8 +63,11 @@ def preprocessing_node(state: GraphState) -> Dict[str, Any]:
                 encoded_cols = [c for c in processed_df.columns if not any(c == orig or c.startswith(orig + "_") for orig in numerical_cols)]
                 print(f"One-hot encoded categorical columns: {cols_to_encode}")
                 
+        data_dir = os.path.join(ROOT, "data")
+        os.makedirs(data_dir, exist_ok=True)
+        preproc_abs = os.path.join(data_dir, "preprocessed_data.csv")
         preproc_path = "data/preprocessed_data.csv"
-        processed_df.to_csv(preproc_path, index=False)
+        processed_df.to_csv(preproc_abs, index=False)
         print(f"Saved preprocessed dataset to: {preproc_path}")
         print(f"Preprocessed shape: {processed_df.shape}")
         

@@ -1,195 +1,265 @@
 "use client";
 
-import React, { useState } from "react";
-
-const SAMPLE_QUERIES = [
-  {
-    title: "Regional Sales Breakdown",
-    sql: "SELECT Region, SUM(Amount) AS TotalSales, COUNT(*) AS Transactions\nFROM data_table\nGROUP BY Region\nORDER BY TotalSales DESC;",
-    description: "Aggregates revenue and transaction volume across all operational regions.",
-  },
-  {
-    title: "High-Value Low-Margin Products",
-    sql: "SELECT ProductCategory, AVG(Amount) AS AvgRevenue, AVG(Margin) AS AvgMargin\nFROM data_table\nGROUP BY ProductCategory\nHAVING AvgMargin < 0.45\nORDER BY AvgRevenue DESC;",
-    description: "Isolates high transaction volume products with potential margin compression.",
-  },
-  {
-    title: "High-Risk Churn Cohort",
-    sql: "SELECT CustomerID, Region, LTV, CAC, Margin\nFROM data_table\nWHERE Churn = 1 AND LTV > 3000\nORDER BY LTV DESC\nLIMIT 10;",
-    description: "Extracts top enterprise tier customers lost to attrition.",
-  },
-  {
-    title: "Customer Acquisition Efficiency",
-    sql: "SELECT Region, AVG(LTV) AS AvgLTV, AVG(CAC) AS AvgCAC,\n       ROUND(AVG(LTV) / NULLIF(AVG(CAC), 0), 2) AS LTV_CAC_Ratio\nFROM data_table\nGROUP BY Region\nORDER BY LTV_CAC_Ratio DESC;",
-    description: "Calculates unit economics health ratio per geographical region.",
-  },
-];
-
-const SCHEMA_COLUMNS = [
-  { name: "TransactionID", type: "VARCHAR(64)", desc: "Unique transaction identifier" },
-  { name: "CustomerID", type: "VARCHAR(64)", desc: "Customer account identifier" },
-  { name: "Date", type: "DATE", desc: "Transaction timestamp (YYYY-MM-DD)" },
-  { name: "ProductCategory", type: "VARCHAR(64)", desc: "Electronics, SaaS, Hardware, Support" },
-  { name: "Amount", type: "NUMERIC(10,2)", desc: "Transaction monetary value in USD" },
-  { name: "Region", type: "VARCHAR(64)", desc: "North America, Europe, Asia-Pac, LatAm" },
-  { name: "Quantity", type: "INTEGER", desc: "Volume units purchased" },
-  { name: "Margin", type: "NUMERIC(4,2)", desc: "Product profit margin ratio (0.3 - 0.75)" },
-  { name: "LTV", type: "NUMERIC(10,2)", desc: "Customer Lifetime Value" },
-  { name: "CAC", type: "NUMERIC(10,2)", desc: "Customer Acquisition Cost" },
-  { name: "Churn", type: "BOOLEAN", desc: "Customer attrition indicator (1=Churn, 0=Active)" },
-];
-
-const INITIAL_RESULTS = [
-  { Region: "North America", TotalSales: "$104,280.40", Transactions: "84", AvgMargin: "58.4%" },
-  { Region: "Europe", TotalSales: "$89,145.20", Transactions: "62", AvgMargin: "52.1%" },
-  { Region: "Asia-Pacific", TotalSales: "$67,420.90", Transactions: "41", AvgMargin: "61.3%" },
-  { Region: "Latin America", TotalSales: "$33,908.48", Transactions: "15", AvgMargin: "48.9%" },
-];
+import React, { useEffect, useState } from "react";
+import { fetchDatasetSchema, getApiBaseUrl, SchemaResponse } from "@/lib/api";
+import EmptyDatasetState from "@/components/ui/EmptyDatasetState";
 
 export default function SQLPlaygroundPage() {
+  const [schema, setSchema] = useState<SchemaResponse | null>(null);
+  const [loadingSchema, setLoadingSchema] = useState(true);
+  const [schemaError, setSchemaError] = useState<string | null>(null);
+
   const [nlQuery, setNlQuery] = useState("");
-  const [sqlCode, setSqlCode] = useState(SAMPLE_QUERIES[0].sql);
+  const [sqlCode, setSqlCode] = useState("SELECT * FROM data_table LIMIT 25;");
   const [isTranslating, setIsTranslating] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [showReActLog, setShowReActLog] = useState(true);
 
-  const handleTranslate = () => {
-    if (!nlQuery.trim()) return;
-    setIsTranslating(true);
-    setTimeout(() => {
-      setSqlCode(
-        `-- Translated via Groq Llama 3.3 (Vectorless RAG)\n` +
-        `SELECT Region, SUM(Amount) AS TotalRevenue, AVG(Margin) AS MeanMargin\n` +
-        `FROM data_table\n` +
-        `WHERE Amount > 1000\n` +
-        `GROUP BY Region\n` +
-        `ORDER BY TotalRevenue DESC;`
-      );
-      setIsTranslating(false);
-    }, 600);
+  const [columns, setColumns] = useState<string[]>([]);
+  const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [rowCount, setRowCount] = useState<number>(0);
+  const [execTimeMs, setExecTimeMs] = useState<number | null>(null);
+  const [provider, setProvider] = useState<string>("sqlite");
+  const [healed, setHealed] = useState<boolean>(false);
+  const [translationMethod, setTranslationMethod] = useState<string | null>(null);
+  const [translateError, setTranslateError] = useState<string | null>(null);
+  const [queryError, setQueryError] = useState<string | null>(null);
+  const [copiedSql, setCopiedSql] = useState<boolean>(false);
+
+  const executeSql = async (queryToRun: string) => {
+    if (!queryToRun.trim()) return;
+    setIsRunning(true);
+    setQueryError(null);
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/api/query/sql`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: queryToRun }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "SQL execution failed");
+      }
+      setSqlCode(data.sql_query || queryToRun);
+      setColumns(data.columns || []);
+      setRows(data.rows || []);
+      setRowCount(data.row_count ?? (data.rows || []).length);
+      setExecTimeMs(data.execution_time_ms ?? null);
+      setProvider(data.provider || "sqlite");
+      setHealed(Boolean(data.healed));
+    } catch (err: unknown) {
+      setQueryError(err instanceof Error ? err.message : "Query execution failed");
+    } finally {
+      setIsRunning(false);
+    }
   };
 
-  const handleRunQuery = () => {
-    setIsRunning(true);
-    setTimeout(() => {
-      setIsRunning(false);
-    }, 450);
+  useEffect(() => {
+    fetchDatasetSchema()
+      .then((data) => {
+        setSchema(data);
+        if (data.has_data) {
+          const initialSql = data.quick_queries?.[0]?.sql || "SELECT * FROM data_table LIMIT 25;";
+          setSqlCode(initialSql);
+          executeSql(initialSql);
+        }
+      })
+      .catch((err) => setSchemaError(err instanceof Error ? err.message : "Backend offline"))
+      .finally(() => setLoadingSchema(false));
+  }, []);
+
+  const handleTranslate = async () => {
+    if (!nlQuery.trim()) return;
+    setIsTranslating(true);
+    setTranslateError(null);
+    setQueryError(null);
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/api/query/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: nlQuery }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Translation failed");
+      if (!data.sql || !String(data.sql).trim()) {
+        throw new Error("Translator returned an empty SQL statement.");
+      }
+      setSqlCode(data.sql);
+      setTranslationMethod(data.method || "rule_based");
+      await executeSql(data.sql);
+    } catch (err: unknown) {
+      setTranslateError(err instanceof Error ? err.message : "Translation failed");
+    } finally {
+      setIsTranslating(false);
+    }
   };
+
+  const handleExportCsv = () => {
+    if (columns.length === 0 || rows.length === 0) return;
+    const header = columns.map((c) => `"${c.replace(/"/g, '""')}"`).join(",");
+    const body = rows
+      .map((r) =>
+        columns
+          .map((c) => `"${String(r[c] ?? "").replace(/"/g, '""')}"`)
+          .join(",")
+      )
+      .join("\n");
+    const blob = new Blob([`${header}\n${body}`], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "sql_query_result.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (loadingSchema) {
+    return (
+      <div className="flex items-center justify-center py-24 text-on-surface-variant font-mono text-sm gap-3">
+        <span className="material-symbols-outlined animate-spin text-primary">progress_activity</span>
+        Inspecting uploaded dataset schema...
+      </div>
+    );
+  }
+
+  if (!schema?.has_data) {
+    return (
+      <EmptyDatasetState
+        title="No Dataset Schema Loaded"
+        description="Upload a dataset first to inspect its SQL schema and run natural language or SQL queries against it."
+        error={schemaError}
+      />
+    );
+  }
 
   return (
     <div className="flex w-full h-[calc(100vh-6rem)] -m-6 overflow-hidden">
-      {/* Left Column: Schema Inspector & Saved Queries */}
+      {/* Left Column: Real Schema Inspector & Dynamic Quick Queries */}
       <aside className="w-80 border-r border-white/5 bg-surface-container-low/50 backdrop-blur-xl flex flex-col h-full custom-scrollbar overflow-y-auto">
-        {/* Header */}
         <div className="p-4 border-b border-white/5 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-primary text-xl">database</span>
             <h2 className="font-display text-sm font-semibold text-on-surface">Schema Explorer</h2>
           </div>
           <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-            SQLite / Supabase
+            {provider.toUpperCase()}
           </span>
         </div>
 
-        {/* Table Schema */}
         <div className="p-4 border-b border-white/5">
-          <div className="flex items-center justify-between mb-3">
-            <span className="font-mono text-xs text-primary font-bold">table: data_table</span>
-            <span className="text-[10px] text-on-surface-variant font-mono">11 cols · 202 rows</span>
+          <div className="flex items-center justify-between mb-2">
+            <span className="font-mono text-xs text-primary font-bold">table: {schema.table_name}</span>
+            <span className="text-[10px] text-on-surface-variant font-mono">
+              {schema.column_count} cols · {schema.row_count} rows
+            </span>
           </div>
+          <div className="text-[10px] font-mono text-outline-variant mb-3 truncate">{schema.dataset_name}</div>
           <div className="space-y-1.5 max-h-56 overflow-y-auto custom-scrollbar pr-1">
-            {SCHEMA_COLUMNS.map((col) => (
+            {schema.columns.map((col) => (
               <div
                 key={col.name}
                 className="flex items-center justify-between py-1 px-2 rounded bg-surface/40 hover:bg-surface-variant/30 text-[11px] font-mono border border-white/5"
-                title={col.desc}
+                title={col.sample ? `Examples: ${col.sample}` : col.name}
               >
-                <span className="text-on-surface">{col.name}</span>
-                <span className="text-outline-variant text-[10px]">{col.type}</span>
+                <span className="text-on-surface truncate pr-2">{col.name}</span>
+                <span className="text-outline-variant text-[10px] shrink-0">{col.type}</span>
               </div>
             ))}
           </div>
         </div>
 
-        {/* Saved / Sample Queries */}
         <div className="p-4 flex-1">
           <h3 className="font-label text-xs uppercase tracking-wider text-on-surface-variant mb-3">
             Quick Queries
           </h3>
           <div className="space-y-2">
-            {SAMPLE_QUERIES.map((sq, idx) => (
+            {schema.quick_queries.map((sq, idx) => (
               <button
                 key={idx}
-                onClick={() => setSqlCode(sq.sql)}
+                onClick={() => {
+                  setSqlCode(sq.sql);
+                  executeSql(sq.sql);
+                }}
                 className="w-full text-left p-3 rounded-lg border border-white/5 bg-surface-container/30 hover:bg-surface-container hover:border-primary/30 transition-all text-xs group"
               >
                 <div className="font-semibold text-on-surface group-hover:text-primary transition-colors mb-1">
                   {sq.title}
                 </div>
-                <div className="text-[11px] text-on-surface-variant line-clamp-2">
-                  {sq.description}
-                </div>
+                <div className="text-[11px] text-on-surface-variant line-clamp-2">{sq.description}</div>
               </button>
             ))}
           </div>
         </div>
       </aside>
 
-      {/* Main Workspace: Natural Language Input + SQL Editor + Table */}
-      <section className="flex-1 flex flex-col h-full overflow-hidden bg-background">
-        {/* Top Prompt Translator (Vectorless RAG) */}
-        <div className="p-4 border-b border-white/5 bg-surface-container-lowest/70 backdrop-blur-md">
+      {/* Main Workspace */}
+      <section className="flex-1 flex flex-col h-full overflow-y-auto custom-scrollbar bg-background">
+        {/* NL→SQL Prompt */}
+        <div className="p-4 border-b border-white/5 bg-surface-container-lowest/70 backdrop-blur-md shrink-0">
           <label className="font-label text-xs text-on-surface-variant mb-1.5 flex items-center gap-1.5">
             <span className="material-symbols-outlined text-secondary text-sm">auto_fix_high</span>
-            Natural Business Language to SQL (Vectorless RAG · Groq LLM)
+            Natural Language to SQL (Dynamic Schema Vectorless RAG)
+            {translationMethod && (
+              <span className="ml-2 text-[10px] font-mono text-primary">[{translationMethod}]</span>
+            )}
           </label>
           <div className="flex gap-2">
-            <div className="relative flex-1">
-              <input
-                type="text"
-                value={nlQuery}
-                onChange={(e) => setNlQuery(e.target.value)}
-                placeholder="Ask in plain English (e.g. 'Show total sales and average margin for orders over $1,000 grouped by region')..."
-                className="w-full rounded-lg bg-surface-container/60 border border-white/10 px-4 py-2 text-sm text-on-surface placeholder:text-outline-variant focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/40 font-body"
-                onKeyDown={(e) => e.key === "Enter" && handleTranslate()}
-              />
-            </div>
+            <input
+              type="text"
+              value={nlQuery}
+              onChange={(e) => setNlQuery(e.target.value)}
+              placeholder={`Ask about ${schema.dataset_name} (e.g. 'Show top 10 rows' or 'Average by category')...`}
+              className="flex-1 rounded-lg bg-surface-container/60 border border-white/10 px-4 py-2 text-sm text-on-surface placeholder:text-outline-variant focus:outline-none focus:border-primary font-body"
+              onKeyDown={(e) => e.key === "Enter" && handleTranslate()}
+            />
             <button
               onClick={handleTranslate}
-              disabled={isTranslating}
-              className="px-4 py-2 rounded-lg bg-primary/20 hover:bg-primary/30 text-primary border border-primary/40 font-label text-xs font-semibold flex items-center gap-2 transition-all active:scale-95 disabled:opacity-50"
+              disabled={isTranslating || !nlQuery.trim()}
+              className="px-4 py-2 rounded-lg bg-primary/20 hover:bg-primary/30 text-primary border border-primary/40 font-label text-xs font-semibold flex items-center gap-2 transition-all disabled:opacity-50"
             >
-              <span className="material-symbols-outlined text-sm">
-                {isTranslating ? "sync" : "bolt"}
-              </span>
-              {isTranslating ? "Translating..." : "Translate to SQL"}
+              <span className="material-symbols-outlined text-sm">{isTranslating ? "sync" : "bolt"}</span>
+              {isTranslating ? "Translating..." : "Translate & Run"}
             </button>
           </div>
+          {translateError && (
+            <div className="mt-2 text-xs font-mono text-error bg-error/10 border border-error/30 rounded px-3 py-1.5">
+              {translateError}
+            </div>
+          )}
         </div>
 
-        {/* Center: SQL Editor */}
-        <div className="flex-1 flex flex-col min-h-0 border-b border-white/5">
-          {/* Editor Action Bar */}
+        {/* SQL Editor */}
+        <div className="flex-1 flex flex-col min-h-[180px] border-b border-white/5">
           <div className="px-4 py-2 bg-surface-container-high/40 border-b border-white/5 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <span className="font-mono text-xs text-outline font-semibold">SQL Query Editor</span>
               <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-white/5 text-on-surface-variant border border-white/5">
-                Target: data_table
+                Target: data_table ({schema.dataset_name})
               </span>
             </div>
             <div className="flex items-center gap-2">
               <button
-                onClick={() => setSqlCode(SAMPLE_QUERIES[0].sql)}
-                className="px-2.5 py-1 rounded text-xs text-on-surface-variant hover:text-on-surface hover:bg-white/5 transition-colors flex items-center gap-1"
-                title="Reset editor"
+                onClick={() => {
+                  navigator.clipboard.writeText(sqlCode);
+                  setCopiedSql(true);
+                  setTimeout(() => setCopiedSql(false), 1500);
+                }}
+                className="px-2.5 py-1 rounded text-xs text-on-surface-variant hover:text-on-surface hover:bg-white/5 flex items-center gap-1"
+              >
+                <span className="material-symbols-outlined text-sm">content_copy</span>
+                {copiedSql ? "Copied" : "Copy"}
+              </button>
+              <button
+                onClick={() => setSqlCode("SELECT * FROM data_table LIMIT 25;")}
+                className="px-2.5 py-1 rounded text-xs text-on-surface-variant hover:text-on-surface hover:bg-white/5 flex items-center gap-1"
               >
                 <span className="material-symbols-outlined text-sm">restart_alt</span>
                 Reset
               </button>
               <button
-                onClick={handleRunQuery}
+                onClick={() => executeSql(sqlCode)}
                 disabled={isRunning}
-                className="px-4 py-1.5 rounded-lg bg-primary text-on-primary font-label text-xs font-semibold flex items-center gap-1.5 shadow-[0_0_15px_rgba(124,58,237,0.3)] hover:brightness-110 active:scale-95 transition-all disabled:opacity-50"
+                className="px-4 py-1.5 rounded-lg bg-primary text-on-primary font-label text-xs font-semibold flex items-center gap-1.5 shadow-[0_0_15px_rgba(124,58,237,0.3)] hover:brightness-110 transition-all disabled:opacity-50"
               >
                 <span className="material-symbols-outlined text-sm">
                   {isRunning ? "progress_activity" : "play_arrow"}
@@ -199,28 +269,30 @@ export default function SQLPlaygroundPage() {
             </div>
           </div>
 
-          {/* Text Area / Code Editor */}
-          <div className="flex-1 relative bg-[#030712] p-4 font-mono text-xs overflow-hidden">
+          <div className="flex-1 min-h-[130px] relative bg-[#030712] p-4 font-mono text-xs overflow-hidden">
             <textarea
               value={sqlCode}
               onChange={(e) => setSqlCode(e.target.value)}
-              className="w-full h-full bg-transparent text-emerald-300 resize-none outline-none font-mono leading-relaxed custom-scrollbar selection:bg-primary/30"
+              className="w-full h-full min-h-[110px] bg-transparent text-emerald-300 resize-none outline-none font-mono leading-relaxed custom-scrollbar"
               spellCheck={false}
             />
           </div>
         </div>
 
-        {/* Bottom Split: ReAct Telemetry Drawer & Results Table */}
-        <div className="h-64 flex flex-col bg-surface-container-lowest/90">
-          {/* Results Header */}
+        {/* Results & ReAct Telemetry */}
+        <div className="h-72 flex flex-col bg-surface-container-lowest/90">
           <div className="px-4 py-2 border-b border-white/5 flex items-center justify-between bg-surface-container-high/30">
             <div className="flex items-center gap-3">
               <span className="font-label text-xs font-semibold text-on-surface">Execution Results</span>
-              <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                200 OK · 18ms
-              </span>
-              <span className="text-[11px] text-on-surface-variant font-mono">4 rows returned</span>
+              {queryError ? (
+                <span className="text-[11px] font-mono text-error">Query Error</span>
+              ) : (
+                <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                  200 OK {execTimeMs !== null ? `· ${execTimeMs}ms` : ""}
+                </span>
+              )}
+              <span className="text-[11px] text-on-surface-variant font-mono">{rowCount} rows returned</span>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -232,63 +304,70 @@ export default function SQLPlaygroundPage() {
                 }`}
               >
                 <span className="material-symbols-outlined text-sm">build_circle</span>
-                Self-Healing ReAct Guard
+                ReAct Guard
               </button>
               <button
-                className="px-2.5 py-1 rounded text-xs text-on-surface-variant hover:text-on-surface hover:bg-white/5 border border-white/5 transition-colors flex items-center gap-1"
-                title="Export CSV"
+                onClick={handleExportCsv}
+                disabled={rows.length === 0}
+                className="px-2.5 py-1 rounded text-xs text-on-surface-variant hover:text-on-surface hover:bg-white/5 border border-white/5 flex items-center gap-1 disabled:opacity-40"
               >
                 <span className="material-symbols-outlined text-sm">download</span>
-                Export
+                Export CSV
               </button>
             </div>
           </div>
 
-          {/* Results Content */}
           <div className="flex-1 flex overflow-hidden">
-            {/* Table */}
             <div className="flex-1 overflow-auto custom-scrollbar p-3">
-              <table className="w-full text-left font-mono text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-white/10 text-on-surface-variant text-[11px]">
-                    <th className="pb-2 font-semibold">Region</th>
-                    <th className="pb-2 font-semibold text-right">TotalSales</th>
-                    <th className="pb-2 font-semibold text-right">Transactions</th>
-                    <th className="pb-2 font-semibold text-right">AvgMargin</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {INITIAL_RESULTS.map((row, i) => (
-                    <tr key={i} className="hover:bg-white/5 transition-colors">
-                      <td className="py-2 text-on-surface font-sans font-medium">{row.Region}</td>
-                      <td className="py-2 text-right text-emerald-400 font-semibold">{row.TotalSales}</td>
-                      <td className="py-2 text-right text-on-surface-variant">{row.Transactions}</td>
-                      <td className="py-2 text-right text-tertiary">{row.AvgMargin}</td>
+              {queryError ? (
+                <div className="p-3 rounded bg-error/10 border border-error/30 text-error font-mono text-xs">
+                  {queryError}
+                </div>
+              ) : columns.length === 0 ? (
+                <div className="text-xs text-on-surface-variant p-4">No rows returned.</div>
+              ) : (
+                <table className="w-full text-left font-mono text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-white/10 text-on-surface-variant text-[11px]">
+                      {columns.map((col) => (
+                        <th key={col} className="pb-2 pr-4 font-semibold whitespace-nowrap">
+                          {col}
+                        </th>
+                      ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {rows.map((row, i) => (
+                      <tr key={i} className="hover:bg-white/5 transition-colors">
+                        {columns.map((col) => (
+                          <td key={col} className="py-2 pr-4 text-on-surface whitespace-nowrap max-w-[240px] truncate">
+                            {row[col] === null || row[col] === undefined ? "—" : String(row[col])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
 
-            {/* ReAct Telemetry Drawer */}
             {showReActLog && (
-              <div className="w-80 border-l border-white/5 bg-[#020617] p-3 font-mono text-[11px] flex flex-col justify-between custom-scrollbar overflow-y-auto">
+              <div className="w-72 border-l border-white/5 bg-[#020617] p-3 font-mono text-[11px] flex flex-col justify-between">
                 <div>
                   <div className="flex items-center gap-1.5 text-secondary font-semibold mb-2">
                     <span className="material-symbols-outlined text-sm">security</span>
                     ReAct Self-Healing Watcher
                   </div>
-                  <p className="text-on-surface-variant leading-relaxed mb-2 text-[10px]">
-                    Actively monitoring execution. Intercepts column syntax typos or missing indices, queries schema shadow, and auto-patches queries dynamically.
-                  </p>
                   <div className="p-2 rounded bg-surface/40 border border-white/5 text-[10px] space-y-1">
-                    <div className="text-emerald-400">✓ Syntax Tree Validated</div>
-                    <div className="text-emerald-400">✓ Safe Read-Only SELECT check passed</div>
-                    <div className="text-on-surface-variant">Active Provider: In-Memory SQLite Fallback</div>
+                    <div className="text-emerald-400">✓ Read-Only SELECT Guard Active</div>
+                    <div className="text-on-surface-variant">Provider: {provider}</div>
+                    <div className={healed ? "text-amber-400" : "text-on-surface-variant"}>
+                      Self-Healed: {healed ? "Yes (Auto-repaired)" : "Not needed"}
+                    </div>
                   </div>
                 </div>
                 <div className="text-[10px] text-outline pt-2 border-t border-white/5">
-                  Autonomous ReAct Engine v2.4
+                  Table: data_table ({schema.row_count} rows)
                 </div>
               </div>
             )}

@@ -55,6 +55,12 @@ def orchestrator_node(state: GraphState) -> Dict[str, Any]:
             if "ingest" not in plan:
                 plan.append("ingest")
             plan.append("eda")
+
+        # Check for Visualization
+        if any(w in user_query for w in ["chart", "visual", "plot", "graph", "dashboard"]):
+            if "ingest" not in plan:
+                plan.append("ingest")
+            plan.append("visualization")
             
         # Check for Predictive
         if any(w in user_query for w in ["forecast", "predict", "model", "churn", "regression", "ml", "machine learning"]):
@@ -72,6 +78,8 @@ def orchestrator_node(state: GraphState) -> Dict[str, Any]:
                 plan.append("ingest")
             if "eda" not in plan:
                 plan.append("eda")
+            if "visualization" not in plan:
+                plan.append("visualization")
             plan.append("insight")
             
         # Check for Recommendation
@@ -84,12 +92,14 @@ def orchestrator_node(state: GraphState) -> Dict[str, Any]:
             
         # Check for Report Compilation
         if any(w in user_query for w in ["report", "pdf", "html", "compile", "export", "download"]):
+            if "visualization" not in plan:
+                plan.append("visualization")
             plan.append("report")
             
         # If no specific patterns matched, schedule the full pipeline
         if not plan:
             print("No specific commands detected. Scheduling full end-to-end analytics workflow.")
-            plan = ["ingest", "clean", "preprocessing", "eda", "predictive", "insight", "recommendation", "report"]
+            plan = ["ingest", "clean", "preprocessing", "eda", "visualization", "predictive", "insight", "recommendation", "report"]
             
         plan_list = plan
         print(f"Generated execution plan: {plan_list}")

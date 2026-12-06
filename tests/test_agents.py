@@ -508,3 +508,117 @@ class TestPipelineEndToEnd:
             assert len(completed) > 0
         except Exception as e:
             pytest.fail(f"Pipeline raised an unexpected exception: {e}")
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 16. Real Dataset Upload & Dynamic Outputs Tests
+# ═══════════════════════════════════════════════════════════════════
+
+class TestRealUploadWorkflow:
+    @pytest.fixture
+    def client(self):
+        from fastapi.testclient import TestClient
+        from backend.server import app
+        return TestClient(app)
+
+    def test_upload_produces_actual_outputs_and_queries(self, client):
+        """Uploading a custom CSV generates real EDA, charts, predictions, insights, SQL schema, and report."""
+        import base64
+        from backend.server import _clear_previous_outputs
+
+        csv_rows = ["OrderDate,Store,Units,Revenue,Cancelled"]
+        for i in range(30):
+            store = ["Alpha", "Beta", "Gamma"][i % 3]
+            units = (i % 5) + 1
+            revenue = 150 + i * 25
+            cancelled = 1 if i % 4 == 0 else 0
+            csv_rows.append(f"2026-01-{(i % 28) + 1:02d},{store},{units},{revenue},{cancelled}")
+        csv_bytes = "\n".join(csv_rows).encode("utf-8")
+        encoded = base64.b64encode(csv_bytes).decode("ascii")
+
+        uploaded_raw = os.path.join(ROOT, "data/raw/test_custom_orders.csv")
+        try:
+            _clear_previous_outputs()
+
+            # Before upload, no sample data should be returned
+            empty_res = client.get("/api/data/results").json()
+            assert empty_res["has_data"] is False
+
+            # Upload real dataset
+            res = client.post(
+                "/api/pipeline/upload",
+                json={"filename": "test_custom_orders.csv", "content_base64": encoded},
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["has_data"] is True
+            assert body["dataset_name"] == "test_custom_orders.csv"
+            assert body["eda_stats"]["row_count"] == 30
+            assert "Revenue" in body["eda_stats"]["numerical_columns"]
+            assert "Store" in body["eda_stats"]["categorical_columns"]
+            assert len(body["chart_specs"]) > 0
+            assert len(body["insights"]) > 0
+            assert len(body["recommendations"]) > 0
+
+            # Predictions endpoint returns real forecast & classification on custom columns
+            preds = client.get("/api/data/predictions").json()
+            assert preds["has_data"] is True
+            assert preds["forecast_available"] is True
+            assert preds["forecast_summary"]["target_column"] == "Revenue"
+            assert preds["classification_available"] is True
+            assert preds["churn_risk_analysis"]["target_column"] == "Cancelled"
+
+            # Schema endpoint reflects custom columns
+            schema = client.get("/api/data/schema").json()
+            assert schema["has_data"] is True
+            col_names = [c["name"] for c in schema["columns"]]
+            assert "Store" in col_names and "Revenue" in col_names
+
+            # SQL query runs against uploaded data_table
+            sql_res = client.post(
+                "/api/query/sql",
+                json={"query": "SELECT Store, SUM(Revenue) AS TotalRev FROM data_table GROUP BY Store ORDER BY TotalRev DESC"},
+            )
+            assert sql_res.status_code == 200
+            sql_data = sql_res.json()
+            assert sql_data["row_count"] == 3
+
+            # HTML report contains actual dataset name
+            report_res = client.get("/api/data/report")
+            assert report_res.status_code == 200
+            assert "test_custom_orders.csv" in report_res.text
+            assert "no-store" in report_res.headers.get("cache-control", "")
+
+            # Upload a SECOND completely different dataset and verify EDA & Report switch completely
+            csv2_rows = ["Department,Headcount,Budget"]
+            for j in range(12):
+                dept = ["Engineering", "Marketing", "Design"][j % 3]
+                csv2_rows.append(f"{dept},{10 + j},{50000 + j * 1000}")
+            encoded2 = base64.b64encode("\n".join(csv2_rows).encode("utf-8")).decode("ascii")
+
+            res2 = client.post(
+                "/api/pipeline/upload",
+                json={"filename": "second_company_budgets.csv", "content_base64": encoded2},
+            )
+            assert res2.status_code == 200, res2.text
+            body2 = res2.json()
+            assert body2["dataset_name"] == "second_company_budgets.csv"
+            assert body2["eda_stats"]["row_count"] == 12
+            assert "Budget" in body2["eda_stats"]["descriptive_stats"]
+            assert "Revenue" not in body2["eda_stats"]["descriptive_stats"]
+
+            # Confirm /api/data/results and /api/data/report reflect only Dataset 2
+            results2 = client.get("/api/data/results")
+            assert results2.status_code == 200
+            assert "no-store" in results2.headers.get("cache-control", "")
+            assert results2.json()["dataset_name"] == "second_company_budgets.csv"
+
+            report2 = client.get("/api/data/report")
+            assert report2.status_code == 200
+            assert "second_company_budgets.csv" in report2.text
+            assert "Budget" in report2.text
+            assert "test_custom_orders.csv" not in report2.text
+        finally:
+            _clear_previous_outputs(clear_raw=True)
+            if os.path.exists(uploaded_raw):
+                os.remove(uploaded_raw)

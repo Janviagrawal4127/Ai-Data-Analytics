@@ -1,67 +1,88 @@
 """
 Business Strategy AI Chatbot Agent (🧑‍💼)
-Powered by Groq LLM (Llama 3.3 70B) with live analytics data injection.
-Provides data-grounded business strategy advice, P&L analysis, and decision support.
+Powered by Groq LLM (Llama 3.3 70B) with live analytics data injection from the uploaded dataset.
 """
 
 import os
 import json
 import pandas as pd
-from typing import List, Dict, Any, Optional
+from typing import List, Dict
 
 
 def _load_data_context() -> str:
-    """Load live analytics data from the latest pipeline run to inject into the system prompt."""
+    """Load live analytics data from the latest uploaded dataset run."""
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    context_parts = []
+    context_parts: List[str] = []
 
+    results_file = os.path.join(ROOT, "data/outputs/latest_results.json")
+    latest_results: Dict = {}
+    if os.path.exists(results_file):
+        try:
+            with open(results_file, "r", encoding="utf-8") as f:
+                latest_results = json.load(f)
+        except Exception:
+            latest_results = {}
+
+    if latest_results:
+        dataset_name = latest_results.get("dataset_name", "Uploaded Dataset")
+        eda = latest_results.get("eda_stats", {}) or {}
+        context_parts.append(f"Active Dataset: {dataset_name} ({eda.get('row_count', '?')} rows, {eda.get('column_count', '?')} columns)")
+
+        num_cols = eda.get("numerical_columns", []) or []
+        cat_cols = eda.get("categorical_columns", []) or []
+        if num_cols:
+            context_parts.append(f"Numerical Features: {', '.join(num_cols[:10])}")
+        if cat_cols:
+            context_parts.append(f"Categorical Features: {', '.join(cat_cols[:10])}")
+
+        desc = eda.get("descriptive_stats", {}) or {}
+        for col in list(desc.keys())[:5]:
+            st = desc[col]
+            context_parts.append(
+                f"Column '{col}': mean={st.get('mean')}, min={st.get('min')}, max={st.get('max')}"
+            )
+
+        insights = latest_results.get("insights", []) or []
+        for ins in insights[:5]:
+            context_parts.append(f"Insight [{ins.get('type', 'info').upper()}]: {ins.get('title')} — {ins.get('description')}")
+
+        recs = latest_results.get("recommendations", []) or []
+        for rec in recs[:4]:
+            context_parts.append(f"Recommendation: {rec.get('action_item')} (ROI: {rec.get('roi')}, Timeframe: {rec.get('timeframe')})")
+
+    # Load predictions
     try:
-        # Load predictions
-        for pred_path in ["data/outputs/predictions.json", "data/predictions.json"]:
-            full = os.path.join(ROOT, pred_path)
-            if os.path.exists(full):
-                with open(full, "r") as f:
-                    preds = json.load(f)
-                forecast = preds.get("revenue_forecast_90d", [])
-                churn = preds.get("churn_risk_customers", [])
-                if forecast:
-                    total_90d = sum(d.get("predicted_sales", 0) for d in forecast[:90])
-                    context_parts.append(f"90-Day Projected Revenue: ${total_90d:,.2f}")
-                if churn:
-                    high_risk = [c for c in churn if c.get("churn_probability", 0) > 0.7]
-                    context_parts.append(f"High-Risk Churn Accounts: {len(high_risk)} customers (>70% probability)")
-                break
+        pred_file = os.path.join(ROOT, "data/outputs/predictions.json")
+        if os.path.exists(pred_file):
+            with open(pred_file, "r", encoding="utf-8") as f:
+                preds = json.load(f)
+            if preds.get("forecast_available"):
+                fs = preds.get("forecast_summary", {})
+                context_parts.append(
+                    f"90-Day Forecast ({fs.get('target_column')}): {fs.get('total_90d', 0):,.2f} ({fs.get('growth_pct', 0):+.1f}% vs. recent baseline)"
+                )
+            if preds.get("classification_available"):
+                ca = preds.get("churn_risk_analysis", {})
+                context_parts.append(
+                    f"Risk Classification ({ca.get('target_column')}): rate={ca.get('positive_rate_pct', 0):.1f}%, critical accounts (>70% prob)={ca.get('critical_risk_count', 0)}"
+                )
     except Exception:
         pass
 
+    # Also summarize cleaned CSV domain metrics if present
     try:
-        # Load cleaned dataset stats
-        for csv_path in ["data/cleaned_data.csv", "data/processed/cleaned_data.csv"]:
-            full = os.path.join(ROOT, csv_path)
-            if os.path.exists(full):
-                df = pd.read_csv(full)
-                if "Amount" in df.columns:
-                    context_parts.append(f"Total Revenue Tracked: ${df['Amount'].sum():,.2f}")
-                    context_parts.append(f"Average Order Value: ${df['Amount'].mean():,.2f}")
-                    context_parts.append(f"Total Transactions: {len(df)}")
-                if "Margin" in df.columns:
-                    context_parts.append(f"Average Profit Margin: {df['Margin'].mean()*100:.1f}%")
-                if "Churn" in df.columns:
-                    context_parts.append(f"Overall Churn Rate: {df['Churn'].mean()*100:.1f}%")
-                if "Region" in df.columns and "Amount" in df.columns:
-                    region_rev = df.groupby("Region")["Amount"].sum().sort_values(ascending=False)
-                    top_regions = ", ".join([f"{r}: ${v:,.0f}" for r, v in region_rev.head(4).items()])
-                    context_parts.append(f"Revenue by Region: {top_regions}")
-                if "ProductCategory" in df.columns and "Amount" in df.columns:
-                    cat_rev = df.groupby("ProductCategory")["Amount"].sum().sort_values(ascending=False)
-                    top_cats = ", ".join([f"{c}: ${v:,.0f}" for c, v in cat_rev.head(4).items()])
-                    context_parts.append(f"Revenue by Product: {top_cats}")
-                if "LTV" in df.columns and "CAC" in df.columns:
-                    context_parts.append(f"Average Customer LTV: ${df['LTV'].mean():,.2f}")
-                    context_parts.append(f"Average CAC: ${df['CAC'].mean():,.2f}")
-                    ltv_cac = df['LTV'].mean() / max(df['CAC'].mean(), 1)
-                    context_parts.append(f"LTV/CAC Ratio: {ltv_cac:.2f}x")
-                break
+        cleaned_csv = latest_results.get("cleaned_dataset_path") or "data/cleaned_data.csv"
+        full_csv = cleaned_csv if os.path.isabs(cleaned_csv) else os.path.join(ROOT, cleaned_csv)
+        if os.path.exists(full_csv):
+            df = pd.read_csv(full_csv)
+            if "Amount" in df.columns:
+                context_parts.append(f"Total Amount/Revenue: ${df['Amount'].sum():,.2f} (Avg: ${df['Amount'].mean():,.2f})")
+            if "Margin" in df.columns:
+                context_parts.append(f"Average Margin: {df['Margin'].mean() * 100:.1f}%")
+            if "Region" in df.columns and "Amount" in df.columns:
+                region_rev = df.groupby("Region")["Amount"].sum().sort_values(ascending=False)
+                top_regions = ", ".join([f"{r}: ${v:,.0f}" for r, v in region_rev.head(4).items()])
+                context_parts.append(f"Revenue by Region: {top_regions}")
     except Exception:
         pass
 
@@ -71,20 +92,19 @@ def _load_data_context() -> str:
 SYSTEM_PROMPT_TEMPLATE = """You are AnalytixAI Strategy Advisor — a world-class Chief Analytics Officer and Business Intelligence consultant embedded inside the AnalytixAI enterprise analytics platform.
 
 Your job is to help business executives, data analysts, and operations managers:
-1. Understand their company financial performance (revenue, profit, loss, margins)
+1. Understand their uploaded dataset's performance, trends, and anomalies
 2. Make smart, data-driven strategic decisions
-3. Identify growth opportunities and revenue leakage risks
-4. Build actionable go-to-market strategies
+3. Identify growth opportunities and risk vectors
+4. Build actionable go-to-market or operational strategies
 5. Interpret analytics outputs and ML predictions in plain business language
 6. Provide recommendations with clear ROI, timeframe, and risk assessment
 
 Communication style:
 - Professional yet conversational — like a trusted advisor
 - Always cite specific numbers when available from the data context below
+- Never invent figures if no dataset has been uploaded yet; instead advise the user to upload a dataset first
 - Be direct and opinionated — give clear recommendations, not vague generalities
-- Use business frameworks when helpful (SWOT, BCG Matrix, Porter Five Forces, etc.)
 - Structure responses with clear headings and bullets for readability
-- When discussing P&L, always frame as actionable: what to cut, what to invest in
 
 {data_context_block}
 
@@ -98,12 +118,17 @@ def build_system_prompt(include_data: bool = True) -> str:
         ctx = _load_data_context()
         if ctx:
             data_block = f"""
-=== LIVE BUSINESS ANALYTICS (from latest pipeline run) ===
+=== LIVE BUSINESS ANALYTICS (from uploaded dataset run) ===
 {ctx}
 ============================================================
-Reference these real figures when answering questions about revenue, profit, loss, churn, or performance."""
+Reference these real figures when answering questions about the data."""
+        else:
+            data_block = "\n=== LIVE BUSINESS ANALYTICS ===\nNo dataset has been uploaded and processed yet.\n"
 
     return SYSTEM_PROMPT_TEMPLATE.format(data_context_block=data_block)
+
+
+from backend.groq_client import create_groq_chat_completion, get_groq_api_key
 
 
 def chat_with_groq(
@@ -112,24 +137,16 @@ def chat_with_groq(
 ) -> Dict[str, str]:
     """
     Send a conversation to Groq LLM and return the assistant response.
-    
-    Args:
-        messages: List of {"role": "user"|"assistant", "content": "..."} dicts
-        include_data_context: Whether to inject live analytics data into the system prompt
-    
-    Returns:
-        {"role": "assistant", "content": "..."}
     """
-    api_key = os.getenv("Groq_API") or os.getenv("GROQ_API_KEY")
+    api_key = get_groq_api_key()
     if not api_key:
         return {
             "role": "assistant",
             "content": (
                 "I need a Groq API key to function. Please add `Groq_API=your_key` "
                 "to your `.env` file. Get a free key at https://console.groq.com/"
-            )
+            ),
         }
-    api_key = api_key.strip('"').strip("'")
 
     system_prompt = build_system_prompt(include_data=include_data_context)
     payload = [{"role": "system", "content": system_prompt}]
@@ -137,19 +154,18 @@ def chat_with_groq(
         payload.append({"role": msg["role"], "content": msg["content"]})
 
     try:
-        from groq import Groq
-        client = Groq(api_key=api_key)
-
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+        result = create_groq_chat_completion(
             messages=payload,
             temperature=0.7,
-            max_tokens=1024,
+            max_tokens=2048,
         )
-        return {"role": "assistant", "content": response.choices[0].message.content}
-
+        return {
+            "role": "assistant",
+            "content": result["content"],
+            "model": result["model"],
+        }
     except Exception as e:
         return {
             "role": "assistant",
-            "content": f"Connection error: {str(e)}\n\nPlease verify your Groq API key."
+            "content": f"Connection error: {str(e)}\n\nPlease verify your Groq API key.",
         }

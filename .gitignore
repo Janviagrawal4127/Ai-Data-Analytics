@@ -9,9 +9,12 @@ wheels/
 # Virtual environments
 .venv/
 
-# Node (frontend)
+# Node (frontend & root)
+node_modules/
+.next/
 frontend/node_modules/
 frontend/.next/
+frontend/AGENTS.md
 
 # Environment variables — NEVER commit these
 .env
@@ -49,6 +52,10 @@ frontend/out/
 *.log
 
 
-# Data outputs (generated at runtime)
+# Data outputs & runtime uploads (generated at runtime)
 data/outputs/
 data/processed/
+data/raw/
+data/cleaned_data.csv
+data/preprocessed_data.csv
+data/raw_data.csv
